@@ -25,6 +25,7 @@ import { applyWeather, describe, fetchWeather, Precipitation, presetWeather, typ
 import { blurPx, DEPTH_RATIO, focalLength, focusDistance } from './tiltshift';
 import { Deferred, DYNAMIC_SHADOW_LAYER, beaconTime, type Look } from './deferred';
 import { WC_DEFAULTS } from './watercolor';
+import { composePostcard, showPostcard } from './postcard';
 import { NoiseMap } from './noisemap';
 import { CitySound } from './citySound';
 import { prof } from './prof';
@@ -668,8 +669,69 @@ async function main() {
     renderer.setSize(innerWidth, innerHeight);
     const s = renderer.getDrawingBufferSize(new THREE.Vector2());
     deferred.setSize(s.x, s.y);
+    deferred.pxScale.value = renderer.getPixelRatio();
   };
   window.addEventListener('resize', () => { res.clamp(); resize(); });
+  deferred.pxScale.value = renderer.getPixelRatio();
+
+  // --- postcards: the view painted in watercolour on a card (postcard.ts) -------------------------------
+  // Rendered at a higher resolution once the tiles for the view have loaded, then composed and shown.
+  const postcardBtn = document.getElementById('postcard-btn') as HTMLButtonElement;
+  let grab: ((c: HTMLCanvasElement) => void) | null = null;   // the next rendered frame, copied
+  let painting = false;
+  let placesData: Promise<{ streets: string[]; homes: number[][] } | null> | null = null;
+  /** the street of the home nearest to where you look (places.json), or null */
+  const streetHere = async () => {
+    placesData ??= fetch(dataUrl(`places/${ROI}.json`)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const p = await placesData;
+    if (!p) return null;
+    const t = walk.active ? camera.position : controls.target, x = t.x - fx.position.x, z = t.z - fx.position.z;
+    let best = -1, bd = 120 * 120;
+    for (let i = 0; i < p.homes.length; i++) {
+      const h = p.homes[i], dx = h[0] * VS - x, dz = -h[1] * VS - z, d = dx * dx + dz * dz;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best >= 0 ? p.streets[p.homes[best][3]] ?? null : null;
+  };
+  const makePostcard = async () => {
+    if (painting) return;
+    painting = true;
+    postcardBtn.disabled = true;
+    postcardBtn.textContent = '✉ painting…';
+    const wasLook = look, before = res.ratio;
+    inspector.clear(); agentView.clear();
+    try {
+      if (look !== 'wc') setLook('wc');
+      // more pixels than the screen (desktop ~6 MP, phones ~3 MP: the G-buffer must fit in GPU memory)
+      const want = Math.sqrt((tier.name === 'low' ? 3e6 : 6e6) / (innerWidth * innerHeight));
+      res.ratio = Math.max(before, Math.min(want, 3));
+      resize();
+      await nextFrame();
+      await lod.whenIdle();                                   // (the finer tiles the sharper image asks for)
+      for (let i = 0; i < 20; i++) await nextFrame();         // (shaders, shadows and washes settle)
+      await lod.whenIdle();
+      const frame = await new Promise<HTMLCanvasElement>((done) => { grab = done; dirty = true; });
+      const street = await streetHere();
+      const commune = ROI.charAt(0).toUpperCase() + ROI.slice(1);
+      const hours = Number(timeInput.value), hh = Math.floor(hours), mm = Math.floor((hours - hh) * 60);
+      const hhmm = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      const date = new Date(`${day}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+      const credits = (document.getElementById('attr')?.textContent ?? '').replace(/^source on GitHub\s*·\s*/, '');
+      const blob = await composePostcard(frame, { title: street ? `${street}, ${commune}` : commune, subtitle: `${date} · ${hhmm}`, credits });
+      showPostcard(blob, `postcard-${ROI}-${day}-${hhmm.replace(':', '')}.jpg`, () => {});
+      telemetry.event('postcard', {});
+    } catch (e) {
+      console.error('postcard failed', e);
+    } finally {
+      res.ratio = before;
+      resize();
+      if (wasLook !== 'wc') setLook(wasLook);
+      painting = false;
+      postcardBtn.disabled = false;
+      postcardBtn.textContent = '✉';
+    }
+  };
+  postcardBtn.addEventListener('click', makePostcard);
   telemetry.setState(() => ({
     view: getView(), lod: lod.stats, errPx: lod.errPx, pixelRatio: +res.ratio.toFixed(2),
     screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
@@ -746,10 +808,10 @@ async function main() {
     prof.begin('lod');
     const tilesChanged = moving || dirty || lod.needsUpdate ? lod.update(camera, renderer.domElement.height) : false;
     prof.end('lod');
-    if (lastTickRendered) res.frame(interval, moving, now, lastCpu, lod.stats.loading > 0 || (agents?.replanning ?? 0) > 0);
+    if (lastTickRendered && !painting) res.frame(interval, moving, now, lastCpu, lod.stats.loading > 0 || (agents?.replanning ?? 0) > 0);
     const cityChanged = moving || tilesChanged || cityDirty;
     // (a city shadow rebuild in slices needs frames to finish, also when nothing else changes)
-    if (!(CONTINUOUS || cityChanged || precipOn || trafficOn || dirty || snapshotRequested || deferred.shadowBusy)) {
+    if (!(CONTINUOUS || cityChanged || precipOn || trafficOn || dirty || snapshotRequested || grab || deferred.shadowBusy)) {
       // nothing changed: draw nothing, the GPU stays idle
       lastTickRendered = false;
       skipped++;
@@ -852,6 +914,13 @@ async function main() {
         }
         gpuInFlight = false;
       });
+    }
+    if (grab) {   // (a postcard: copied in the same task as the render, while the canvas still holds the frame)
+      const c = Object.assign(document.createElement('canvas'), { width: renderer.domElement.width, height: renderer.domElement.height });
+      c.getContext('2d')!.drawImage(renderer.domElement, 0, 0);
+      const g = grab;
+      grab = null;
+      g(c);
     }
     if (snapshotRequested) {
       snapshotRequested = false;

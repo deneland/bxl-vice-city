@@ -80,6 +80,9 @@ export class Deferred {
   private wcRef = uniform(1);
   private res = uniform(new THREE.Vector2(1, 1));     // drawing buffer, px
   private texel = uniform(new THREE.Vector2(1, 1));   // one px, in uv
+  /** drawing-buffer px per CSS px: paper grain and wobble keep their size on screen at any resolution
+   *  (a postcard rendered at 2x looks like the screen, only sharper) */
+  readonly pxScale = uniform(1);
   /** the resolve inputs, kept for building the watercolour variant */
   private gb: Record<string, any> = {};
   private abstraction: Abstraction | null = null;
@@ -245,8 +248,8 @@ export class Deferred {
     if (look === 'wc') {
       // painted in display space already (no tone mapping); then shifted along the paper's relief
       const img = convertToTexture(renderOutput(c, THREE.NoToneMapping, THREE.SRGBColorSpace));
-      const relief = texture(this.paper!, uv().mul(this.res).div(PAPER_PX)).rg.mul(2).sub(1);
-      this.pipeline.outputNode = (img as any).sample(uv().add(relief.mul(wc.distortion.mul(1.5)).mul(this.texel)));
+      const relief = texture(this.paper!, uv().mul(this.res).div(this.pxScale.mul(PAPER_PX))).rg.mul(2).sub(1);
+      this.pipeline.outputNode = (img as any).sample(uv().add(relief.mul(wc.distortion.mul(1.5)).mul(this.pxScale).mul(this.texel)));
     } else this.pipeline.outputNode = fxaa(renderOutput(c));
     this.pipeline.needsUpdate = true;
   }
@@ -285,7 +288,7 @@ export class Deferred {
     const ab = this.abstraction!, paper = this.paper!;
     const LUM = vec3(0.299, 0.587, 0.114);
     const gamma = (c: any) => pow(max(c, vec3(0)), vec3(1 / 2.2));
-    const sheet = texture(paper, uv().mul(this.res).div(PAPER_PX));          // the paper: fixed to the screen
+    const sheet = texture(paper, uv().mul(this.res).div(this.pxScale.mul(PAPER_PX)));   // the paper: fixed to the screen
     // pigment blotches: fixed to the world, on the plane of each (axis-aligned) voxel face
     const an: any = abs(nrm.xyz);
     const plane = mix(mix(world.xy, world.zy, step(0.5, an.x)), world.xz, step(0.5, an.y));
