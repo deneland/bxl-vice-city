@@ -510,10 +510,12 @@ async function main() {
   let look: Look = config.look;
   if (config.wcvox !== null) deferred.wc.vox.value = config.wcvox;
   const wcBtn = document.getElementById('wc-btn') as HTMLButtonElement;
+  const wcSet = document.getElementById('wc-set') as HTMLButtonElement;
   const wcPanel = document.getElementById('wc-panel')!;
   const setLook = (l: Look) => {
     look = l;
-    wcBtn.style.display = l === 'wc' ? '' : 'none';
+    wcBtn.classList.toggle('on', l === 'wc');
+    wcSet.style.display = l === 'wc' ? '' : 'none';
     if (l !== 'wc') wcPanel.style.display = 'none';
     deferred.setLook(l, tiltOn, tier.name === 'low' ? 2 : 3);
     cityDirty = true;   // (the watercolour washes are made with the city G-buffer)
@@ -565,7 +567,8 @@ async function main() {
     shareSoon();
   });
   wcPanel.append(reset);
-  wcBtn.addEventListener('click', () => {
+  wcBtn.addEventListener('click', () => setLook(look === 'wc' ? 'photo' : 'wc'));
+  wcSet.addEventListener('click', () => {
     wcPanel.style.display = wcPanel.style.display === 'none' || !wcPanel.style.display ? 'grid' : 'none';
   });
 
@@ -654,7 +657,7 @@ async function main() {
   setTime(Number(timeInput.value));
   updateWeather();
   setTilt(config.tilt);
-  if (look === 'wc') setLook('wc'); else wcBtn.style.display = 'none';
+  if (look === 'wc') setLook('wc'); else wcSet.style.display = 'none';
   noiseLegend.style.display = noiseWanted ? 'block' : 'none';   // (?noise=1: the map itself comes with the traffic)
   const resize = () => {
     dirty = true;

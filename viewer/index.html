@@ -18,6 +18,7 @@
     #tools { padding: 4px 8px; background: #0006; color: #fff; border-radius: 4px; display: flex; gap: 8px; align-items: center; }
     #tools input { width: 220px; }
     #tools button { font: inherit; padding: 0 6px; cursor: pointer; white-space: nowrap; }
+    #tools button.on { background: #ffd98a; }
     #wc-panel { display: none; grid-template-columns: auto 160px 3em; gap: 2px 8px; align-items: center; padding: 6px 8px; background: #0006; color: #fff; border-radius: 4px; }
     #wc-panel label { display: contents; }
     #wc-panel span { text-align: right; color: #ccc; }
@@ -51,7 +52,7 @@
   <div id="hud">starting…</div>
   <div id="bottom-left">
     <div id="wc-panel"></div>
-    <div id="tools"><span>☀</span><input id="time" type="range" min="0" max="24" step="0.25" /><span id="time-label"></span><button id="live">live</button><button id="sound">🔇 sound off</button><button id="wc-btn" title="watercolour settings">🎨</button><button id="share" title="copy a link to this view">🔗</button><button id="help-btn" title="controls and keys">?</button></div>
+    <div id="tools"><span>☀</span><input id="time" type="range" min="0" max="24" step="0.25" /><span id="time-label"></span><button id="live">live</button><button id="sound">🔇 sound off</button><button id="wc-btn" title="watercolour (C)">🎨</button><button id="wc-set" title="watercolour settings">⚙</button><button id="share" title="copy a link to this view">🔗</button><button id="help-btn" title="controls and keys">?</button></div>
     <div id="help">drag/right-drag/wheel: map · click: inspect (vehicles too) · F: follow · double-click: orbit here · V: walk · M: miniature · C: watercolour · T: traffic · N: noise map · R: roads · L: classes · H: home · D: debug info · ?: this help</div>
   </div>
   <div id="inspect"></div>

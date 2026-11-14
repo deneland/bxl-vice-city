@@ -259,10 +259,12 @@ export class Deferred {
     const s = sky.div(this.wcRef);                 // (relative to full sun)
     const t = dot(s, LUM);
     const hue = s.div(max(t, 1e-3)).clamp(0, 2);
-    const glaze = vec3(0.6, 0.64, 0.84).mul(t.mul(0.4).add(0.8)).clamp(0, 1);
+    const glaze = vec3(0.66, 0.7, 0.86).mul(t.mul(0.4).add(0.8)).clamp(0, 1);
     const shade = mix(glaze, mix(vec3(1), hue, 0.35), smoothstep(0.3, 0.6, t));
     // (LiDAR albedo is dark, ~0.1-0.2: exposed like the photo look before it becomes a wash)
-    const local = pow(max(albedo.mul(wc.exposure), vec3(0)), vec3(1 / 2.2)).min(1);
+    // (more saturated than the albedo: averaging the voxels' varied colours greys them, and paint is pure)
+    const g = pow(max(albedo.mul(wc.exposure), vec3(0)), vec3(1 / 2.2));
+    const local = mix(vec3(dot(g, LUM)), g, 1.3).clamp(0, 1);
     const day = mix(vec3(1), local.mul(shade), 0.88);
     const nocturne = mix(local.mul(vec3(0.55, 0.6, 0.85)), vec3(dot(local, LUM)).mul(vec3(0.5, 0.55, 0.8)), 0.4).mul(0.75);
     return { T: mix(day, mix(vec3(1), nocturne, 0.92), night), local };
@@ -272,8 +274,8 @@ export class Deferred {
    *  lamp (lamp: its light) its own colour comes back, warmed (unlike the ground, which is left as paper) */
   private wcSurface(albedo: any, sky: any, lamp: any) {
     const { T, local } = this.wcWash(albedo, sky);
-    const lift = float(1).sub(exp(dot(lamp, vec3(0.299, 0.587, 0.114)).mul(-2.5))).mul(wc.lights).min(1);
-    const lampLit = mix(vec3(1), local.mul(vec3(1, 0.85, 0.62)), 0.88);
+    const lift = float(1).sub(exp(dot(lamp, vec3(0.299, 0.587, 0.114)).mul(-1.2))).mul(0.7).mul(wc.lights).min(1);
+    const lampLit = mix(vec3(1), local.mul(vec3(1, 0.92, 0.8)), 0.88);
     return pow(mix(T, lampLit, lift), vec3(2.2));
   }
 
@@ -320,13 +322,15 @@ export class Deferred {
     const gran = float(1).sub(sheet.b).mul(0.3).mul(wc.granulation).mul(mix(float(0.5), float(1.5), dot(T, LUM))).mul(painted);
     // Lights after dark are left as paper (painters paint around them): lamps, lit windows and the lamp
     // halos lift the pigment, sharp at the source and bleeding outwards like wet-in-wet (the blurred glow)
-    const lights = glow.add(ab.glowBleed()).mul(city).add(g.rgb);   // (halos: depth-tested already)
+    // (the glow read at ~1 m on screen: up close a lit window is a soft dab, not a hard square of light)
+    const soft = ab.glowAt(dist, glow);
+    const lights = soft.add(ab.glowBleed()).mul(city).add(g.rgb);   // (halos: depth-tested already)
     const lift = float(1).sub(exp(dot(lights, LUM).mul(-2.5))).mul(0.85).mul(wc.lights).min(1);   // (some pigment stays)
     const lightHue = lights.div(max(dot(lights, LUM), 1e-3)).clamp(0, 1.6);
     let paint: any = pow(T, vec3(edge.add(blotD).add(gran).add(night.mul(0.35)).add(1).max(0.3)));
     paint = mix(paint, mix(vec3(1, 0.93, 0.78), vec3(1, 0.93, 0.78).mul(lightHue), 0.4).min(1), lift);
     const paperCol = vec3(0.97, 0.95, 0.9);
-    return vec4(pow(paint.mul(paperCol), vec3(2.2)).add(glow.mul(city).add(g.rgb).mul(0.25)), 1);
+    return vec4(pow(paint.mul(paperCol), vec3(2.2)).add(soft.mul(city).add(g.rgb).mul(0.25)), 1);
   }
 
   private fwdReady = false;

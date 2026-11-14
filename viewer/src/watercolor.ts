@@ -216,6 +216,13 @@ export class Abstraction {
     r.setRenderTarget(null);
   }
 
+  /** the city glow blurred to ~1 m on screen at distance `dist` (sharp: the full-res glow, used far away) */
+  glowAt(dist: any, sharp: any) {
+    const px = this.pxPerM.div(dist);                       // px per metre there
+    const lod = log2(px.mul(0.5)).clamp(0, 5);             // (glow target: 2 px per texel)
+    return mix(sharp, texture(this.glow.texture, uv()).level(lod).rgb, lod.min(1));
+  }
+
   /** light bleeding around lamps and windows: the glow at two blur widths (~8 and ~32 px) */
   glowBleed() {
     const g = this.glow.texture;
