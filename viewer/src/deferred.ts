@@ -13,14 +13,18 @@
 // A frame with only moving vehicles costs their own geometry plus a few full-screen passes.
 import * as THREE from 'three/webgpu';
 import {
-  abs, attribute, dot, float, fract, hash, instanceIndex, normalGeometry, getViewPosition, max, min, mix, mrt, output, perspectiveDepthToViewZ, renderOutput, saturation,
+  abs, attribute, convertToTexture, dot, exp, float, fract, hash, instanceIndex, normalGeometry, getViewPosition, max, min, mix, mrt, output, perspectiveDepthToViewZ, pow, renderOutput, saturation,
   cos, normalWorld, positionGeometry, positionLocal, positionWorld, select, sin, smoothstep, step, texture, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
-import { lampLightAt, night, windowsLit } from './nightlights';
+import { cityGlow, lampLightAt, night, windowsLit } from './nightlights';
 import { BOKEH, focalLength, focusDistance } from './tiltshift';
 import { noiseLevelAt, noiseOverlay } from './noisemap';
+import { Abstraction, PAPER_PX, paperTexture, voxelSteps, wc } from './watercolor';
+
+/** how the resolved image is drawn: 'photo' (lit, tone mapped) or 'wc' (watercolour, watercolor.ts) */
+export type Look = 'photo' | 'wc';
 
 /** seconds, for the emergency beacons' flash pattern (main.ts sets it every frame) */
 export const beaconTime = uniform(0);
@@ -72,6 +76,21 @@ export class Deferred {
   readonly background = uniform(new THREE.Color());
   readonly near = uniform(0.5);
   readonly far = uniform(6000);
+  /** luminance of the light on a sun-facing surface (watercolour: lighting is painted relative to it) */
+  private wcRef = uniform(1);
+  private res = uniform(new THREE.Vector2(1, 1));     // drawing buffer, px
+  private texel = uniform(new THREE.Vector2(1, 1));   // one px, in uv
+  /** the resolve inputs, kept for building the watercolour variant */
+  private gb: Record<string, any> = {};
+  private abstraction: Abstraction | null = null;
+  private paper: THREE.DataTexture | null = null;
+  private wcComposite: any = null;
+  private look: Look = 'photo';
+  private glowAt = -1;
+  /** 1 in watercolour mode: vehicles and people paint themselves (wcSurface) into the forward layer */
+  private wcOn = uniform(0);   // night / lit share when the watercolour glow was last drawn
+  private tilt = false;
+  readonly wc = wc;
 
   /** shadows: half-width (m) of the box the city shadow map must cover */
   constructor(private renderer: THREE.WebGPURenderer, shadows?: { half: number }) {
@@ -106,11 +125,7 @@ export class Deferred {
     const dist = perspectiveDepthToViewZ(depth, this.near, this.far).negate();
     const world = this.camWorld.mul(vec4(getViewPosition(uv(), depth, this.projInv), 1)).xyz;
     const lit = alb.rgb.mul(this.light(nrm.xyz, world));
-    // lit windows: emissive.a is the window cell's random code, normal.a how much the voxel looks like glass
-    const code = emi.a;
-    const warm = select(fract(code.mul(13.7)).lessThan(0.8), vec3(1.0, 0.62, 0.3), vec3(0.55, 0.7, 1.0));
-    const win = warm.mul(select(code.lessThan(windowsLit), 1, 0)).mul(nrm.w).mul(1.4);
-    const glow = emi.rgb.add(win).mul(night);
+    const glow = cityGlow(emi, nrm.w);   // (lamps and lit windows, after dark)
     const fogged = mix(lit.add(glow), this.fogCol, smoothstep(this.fogNear, this.fogFar, dist));
     // noise map (noisemap.ts): the city tinted by the averaged sound level at each point of the ground plan
     const noisy = noiseOverlay(fogged, noiseLevelAt(world));
@@ -120,6 +135,8 @@ export class Deferred {
     const g = texture(this.glow.texture, uv());
     this.composite = vec4(cityCol.mul(float(1).sub(f.a)).add(f.rgb).add(g.rgb), 1);
     this.viewZ = perspectiveDepthToViewZ(texture(this.fwd.depthTexture, uv()).x, this.near, this.far);
+    this.gb = { alb, nrm, depth, dist, world, f, g, glow };
+    this.res.value.copy(size); this.texel.value.set(1 / size.x, 1 / size.y);
 
     this.pipeline = new THREE.RenderPipeline(renderer);
     this.pipeline.outputColorTransform = false;
@@ -168,16 +185,18 @@ export class Deferred {
     // paint a little muted, like the LiDAR colours of the city around it
     const paint = attribute('paint', 'vec3'), pl = dot(paint, vec3(0.299, 0.587, 0.114));
     const alb = select(kind.equal(1), mix(paint, vec3(pl), 0.25).mul(0.85), attribute('vcol', 'vec3'));
-    let l = this.light(normalWorld, positionWorld, false, 1);   // (small objects: one shadow tap is enough)
-    l = l.mul(weathered(0.25, 0.9)).add(lampLightAt(positionWorld, 0.8).mul(night));
+    const sky = this.light(normalWorld, positionWorld, false, 1);   // (small objects: one shadow tap is enough)
+    const grime = weathered(0.25, 0.9), lampLit = lampLightAt(positionWorld, 0.8).mul(night);
+    const l = sky.mul(grime).add(lampLit);
     const lamp = select(kind.equal(2), vec3(4, 3.6, 3), select(kind.equal(3), vec3(2.6, 0.15, 0.1), vec3(0)));
     // lights: 0 parked (off), 1 driving, 2 driving with blue beacons (emergency call)
     const lights = attribute('lights', 'float');
     // beacons: a double flash, the left half and right half of the roof bar in turn
     const flash = (ph: any) => { const f = fract(beaconTime.mul(1.4).add(ph)); return step(f, 0.1).add(step(abs(f.sub(0.2)), 0.05)); };
     const beacon = select(kind.equal(4), flash(0), select(kind.equal(5), flash(0.5), float(0))).mul(step(1.5, lights));
-    m.colorNode = vec4(alb.mul(l).add(lamp.mul(night.mul(0.9).add(0.1)).mul(min(lights, 1)))
-      .add(vec3(0.08, 0.3, 4.5).mul(beacon)), 1);
+    const own = lamp.mul(night.mul(0.9).add(0.1)).mul(min(lights, 1)).add(vec3(0.08, 0.3, 4.5).mul(beacon));
+    m.colorNode = select(this.wcOn.greaterThan(0.5), vec4(this.wcSurface(alb.mul(grime), sky, lampLit).add(own.mul(0.5)), 1),
+      vec4(alb.mul(l).add(own), 1));
     return m;
   }
 
@@ -197,27 +216,125 @@ export class Deferred {
     m.positionNode = positionLocal.add(vec3(cos(yaw).mul(dx), abs(sin(ph)).mul(0.025), sin(yaw).negate().mul(dx)));
     const alb = select(mat.equal(1), attribute('shirt', 'vec3'), select(mat.equal(2), attribute('skin', 'vec3'),
       select(mat.equal(3), attribute('pants', 'vec3'), vec3(0.04, 0.035, 0.03))));
-    let l = this.light(normalWorld, positionWorld, false);
-    l = l.mul(weathered(0.125, 0.3)).add(lampLightAt(positionWorld, 0.8).mul(night));
-    m.colorNode = vec4(alb.mul(l), 1);
+    const sky = this.light(normalWorld, positionWorld, false);
+    const grime = weathered(0.125, 0.3), lampLit = lampLightAt(positionWorld, 0.8).mul(night);
+    m.colorNode = select(this.wcOn.greaterThan(0.5), vec4(this.wcSurface(alb.mul(grime), sky, lampLit), 1),
+      vec4(alb.mul(sky.mul(grime).add(lampLit)), 1));
     return m;
   }
 
   /** miniature look: shallow depth of field on the composited image (city + forward layer) */
-  setTilt(on: boolean) {
-    let c = this.composite;
-    if (on) {
-      const blurred: any = dof(c, this.viewZ, focusDistance, focalLength, BOKEH);
-      c = vec4(saturation(blurred.rgb, 1.3), 1);
+  setTilt(on: boolean) { this.setLook(this.look, on); }
+
+  /** look: photo or watercolour; tilt: miniature depth of field. radius: Kuwahara size (low tier: smaller) */
+  setLook(look: Look, tilt = this.tilt, radius = 3) {
+    this.look = look; this.tilt = tilt;
+    this.wcOn.value = look === 'wc' ? 1 : 0;
+    if (look === 'wc' && !this.wcComposite) {
+      this.paper = paperTexture();
+      this.abstraction = new Abstraction(this.city.textures[0], this.city.textures[1], this.city.textures[2],
+        this.city.depthTexture!, this.near, this.far, radius);
+      this.abstraction.setSize(this.city.width, this.city.height);
+      this.wcComposite = this.watercolor();
     }
-    this.pipeline.outputNode = fxaa(renderOutput(c));
+    let c = look === 'wc' ? this.wcComposite : this.composite;
+    if (tilt) {
+      const blurred: any = dof(c, this.viewZ, focusDistance, focalLength, BOKEH);
+      c = look === 'wc' ? vec4(blurred.rgb, 1) : vec4(saturation(blurred.rgb, 1.3), 1);
+    }
+    if (look === 'wc') {
+      // painted in display space already (no tone mapping); then shifted along the paper's relief
+      const img = convertToTexture(renderOutput(c, THREE.NoToneMapping, THREE.SRGBColorSpace));
+      const relief = texture(this.paper!, uv().mul(this.res).div(PAPER_PX)).rg.mul(2).sub(1);
+      this.pipeline.outputNode = (img as any).sample(uv().add(relief.mul(wc.distortion.mul(1.5)).mul(this.texel)));
+    } else this.pipeline.outputNode = fxaa(renderOutput(c));
     this.pipeline.needsUpdate = true;
+  }
+
+  /** Watercolour paint of a surface, in display space (paper = 1), before pigment density: the local colour
+   *  as a wash, lit (tinted by the light: warm at dusk) or under a cool shadow glaze; after dark a dimmed
+   *  ultramarine nocturne. sky: light from sun and sky (this.light); albedo linear. */
+  private wcWash(albedo: any, sky: any) {
+    const LUM = vec3(0.299, 0.587, 0.114);
+    const s = sky.div(this.wcRef);                 // (relative to full sun)
+    const t = dot(s, LUM);
+    const hue = s.div(max(t, 1e-3)).clamp(0, 2);
+    const glaze = vec3(0.6, 0.64, 0.84).mul(t.mul(0.4).add(0.8)).clamp(0, 1);
+    const shade = mix(glaze, mix(vec3(1), hue, 0.35), smoothstep(0.3, 0.6, t));
+    // (LiDAR albedo is dark, ~0.1-0.2: exposed like the photo look before it becomes a wash)
+    const local = pow(max(albedo.mul(wc.exposure), vec3(0)), vec3(1 / 2.2)).min(1);
+    const day = mix(vec3(1), local.mul(shade), 0.88);
+    const nocturne = mix(local.mul(vec3(0.55, 0.6, 0.85)), vec3(dot(local, LUM)).mul(vec3(0.5, 0.55, 0.8)), 0.4).mul(0.75);
+    return { T: mix(day, mix(vec3(1), nocturne, 0.92), night), local };
+  }
+
+  /** a forward-layer surface (vehicle, person) in watercolour, as linear colour: the wash; under a street
+   *  lamp (lamp: its light) its own colour comes back, warmed (unlike the ground, which is left as paper) */
+  private wcSurface(albedo: any, sky: any, lamp: any) {
+    const { T, local } = this.wcWash(albedo, sky);
+    const lift = float(1).sub(exp(dot(lamp, vec3(0.299, 0.587, 0.114)).mul(-2.5))).mul(wc.lights).min(1);
+    const lampLit = mix(vec3(1), local.mul(vec3(1, 0.85, 0.62)), 0.88);
+    return pow(mix(T, lampLit, lift), vec3(2.2));
+  }
+
+  /** the watercolour resolve (watercolor.ts): transmittance T (paper = 1) per pixel, then pigment density */
+  private watercolor(): any {
+    const { alb, nrm, depth, dist, world, f, g, glow } = this.gb;
+    const ab = this.abstraction!, paper = this.paper!;
+    const LUM = vec3(0.299, 0.587, 0.114);
+    const gamma = (c: any) => pow(max(c, vec3(0)), vec3(1 / 2.2));
+    const sheet = texture(paper, uv().mul(this.res).div(PAPER_PX));          // the paper: fixed to the screen
+    // pigment blotches: fixed to the world, on the plane of each (axis-aligned) voxel face
+    const an: any = abs(nrm.xyz);
+    const plane = mix(mix(world.xy, world.zy, step(0.5, an.x)), world.xz, step(0.5, an.y));
+    const blot = texture(paper, plane.div(60)).a;
+    // local colour: the abstracted washes, or (wcVox) the voxels' own colours
+    const raw = alb.rgb;
+    const A = mix(raw, ab.albedo(raw), wc.abstraction.mul(float(1).sub(wc.vox.mul(0.7))));
+    // the wash: lit or under the shadow glaze, a nocturne after dark (wcWash)
+    let T: any = this.wcWash(A, this.light(nrm.xyz, world)).T;
+    const up = (uv() as any).y.oneMinus();
+    const nightSky = mix(vec3(0.42, 0.45, 0.62), vec3(0.2, 0.22, 0.38), up);
+    // distance: fades to unpainted paper (by night: into the sky), along a ragged boundary
+    const fade = smoothstep(this.fogNear.mul(0.3), this.fogFar.mul(0.5), dist.mul(blot.mul(0.5).add(0.75)));
+    const horizon = mix(vec3(1), mix(vec3(0.42, 0.45, 0.62), vec3(0.2, 0.22, 0.38), up), night);
+    T = mix(T, horizon, fade);
+    // sky: paper, with a faint wash of the sky colour towards the top (by night: indigo)
+    const sky = mix(mix(vec3(1), gamma(this.background), up.mul(0.4).add(0.1)), nightSky, night);
+    T = select(depth.greaterThanEqual(1), sky, T);
+    // the forward layer (vehicles, people, overlays), painted the same way
+    // the forward layer is paint already (vehicles and people: wcSurface; overlays, rain: their own colours)
+    const fT = gamma(f.rgb.div(max(f.a, 1e-3))).min(1);
+    T = noiseOverlay(T, noiseLevelAt(world));   // (the city only, as in the photo look)
+    T = T.mul(float(1).sub(f.a)).add(fT.mul(f.a));
+    // what follows is measured on the city G-buffer (its edges, its surfaces, the lamp light on them): it
+    // must not be painted over the vehicles and people in front of it, or they look see-through
+    const city = float(1).sub(f.a);
+    // pigment density: pooling at wash edges (and voxel steps, nearby, with wcVox), blotches, granulation
+    const stepsUpTo = mix(float(40), float(1500), wc.vox.mul(wc.vox));
+    const steps = voxelSteps(this.city.textures[2], this.texel).mul(wc.vox.smoothstep(0, 0.5))
+      .mul(float(1).sub(smoothstep(stepsUpTo.mul(0.5), stepsUpTo, dist)));
+    const painted = vec3(1).sub(T).length().mul(4).clamp(0, 1);     // (no pooling on bare paper)
+    const edge = ab.edge().add(steps).mul(wc.edge).mul(painted).mul(0.7).mul(city);
+    const blotD = blot.sub(0.5).mul(0.5).mul(wc.turbulence).mul(float(1).sub(fade)).mul(city);
+    const gran = float(1).sub(sheet.b).mul(0.3).mul(wc.granulation).mul(mix(float(0.5), float(1.5), dot(T, LUM))).mul(painted);
+    // Lights after dark are left as paper (painters paint around them): lamps, lit windows and the lamp
+    // halos lift the pigment, sharp at the source and bleeding outwards like wet-in-wet (the blurred glow)
+    const lights = glow.add(ab.glowBleed()).mul(city).add(g.rgb);   // (halos: depth-tested already)
+    const lift = float(1).sub(exp(dot(lights, LUM).mul(-2.5))).mul(0.85).mul(wc.lights).min(1);   // (some pigment stays)
+    const lightHue = lights.div(max(dot(lights, LUM), 1e-3)).clamp(0, 1.6);
+    let paint: any = pow(T, vec3(edge.add(blotD).add(gran).add(night.mul(0.35)).add(1).max(0.3)));
+    paint = mix(paint, mix(vec3(1, 0.93, 0.78), vec3(1, 0.93, 0.78).mul(lightHue), 0.4).min(1), lift);
+    const paperCol = vec3(0.97, 0.95, 0.9);
+    return vec4(pow(paint.mul(paperCol), vec3(2.2)).add(glow.mul(city).add(g.rgb).mul(0.25)), 1);
   }
 
   private fwdReady = false;
   setSize(w: number, h: number) {   // (shadow maps keep their size)
     this.fwdReady = false;
     this.city.setSize(w, h);
+    this.abstraction?.setSize(w, h);
+    this.res.value.set(w, h); this.texel.value.set(1 / w, 1 / h);
     this.fwd.setSize(w, h);
     this.glow.setSize(w, h);
   }
@@ -237,6 +354,9 @@ export class Deferred {
     this.far.value = camera.far;
     this.camWorld.value.copy(camera.matrixWorld);
     this.projInv.value.copy(camera.projectionMatrixInverse);
+    const lum = (c: THREE.Color) => 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    if (this.abstraction) this.abstraction.pxPerM.value = this.city.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    this.wcRef.value = Math.max(1e-4, (lum(this.skyCol.value) + lum(this.sunCol.value)) * 1.1 / Math.PI);
   }
 
   get shadows() { return this.stat !== null; }
@@ -357,6 +477,8 @@ export class Deferred {
     r.render(cityScene, camera);
     r.setMRT(null);
     r.setRenderTarget(null);
+    if (this.look === 'wc') this.abstraction!.render(r);   // (the washes follow the city G-buffer)
+    this.glowAt = -1;
   }
 
   /** draw the forward layer on a copy of the city depth and the glow layer, then resolve and present */
@@ -381,6 +503,11 @@ export class Deferred {
     r.render(glowScene, camera);
     r.autoClear = autoClear;
     r.setRenderTarget(null);
+    // watercolour: the bleeding glow follows the city and the hour (windows switch on and off)
+    if (this.look === 'wc') {
+      const key = night.value * 1000 + windowsLit.value;
+      if (key !== this.glowAt) { this.glowAt = key; this.abstraction!.renderGlow(r); }   // (by day: cleared to black)
+    }
     this.pipeline.render();
   }
 }

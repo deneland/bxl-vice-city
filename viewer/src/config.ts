@@ -47,6 +47,9 @@ export const config = {
   budget: opt('budget'),   // resident faces, millions (default by device tier, tier.ts)
   labels: q.get('mode') === 'labels',
   tilt: q.get('tilt') === '1',
+  /** ?look=wc: watercolour (C toggles; spike). ?wcvox=0..1: how much the voxels show through it */
+  look: (q.get('look') === 'wc' ? 'wc' : 'photo') as 'wc' | 'photo',
+  wcvox: opt('wcvox'),
 } as const;
 
 /** a data file's address (path relative to the data root, e.g. `roads/schaerbeek.json`) */

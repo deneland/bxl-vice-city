@@ -23,7 +23,8 @@ import { Inspector } from './inspect';
 import { lighting, sunDirection, sunPosition } from './sun';
 import { applyWeather, describe, fetchWeather, Precipitation, presetWeather, type Weather } from './weather';
 import { blurPx, DEPTH_RATIO, focalLength, focusDistance } from './tiltshift';
-import { Deferred, DYNAMIC_SHADOW_LAYER, beaconTime } from './deferred';
+import { Deferred, DYNAMIC_SHADOW_LAYER, beaconTime, type Look } from './deferred';
+import { WC_DEFAULTS } from './watercolor';
 import { NoiseMap } from './noisemap';
 import { CitySound } from './citySound';
 import { prof } from './prof';
@@ -187,6 +188,9 @@ async function main() {
     set('date', live ? null : day);
     set('mode', viewMode.value ? 'labels' : null);
     set('tilt', tiltOn ? '1' : null);
+    set('look', look === 'wc' ? 'wc' : null);
+    const vox = deferred.wc.vox.value;
+    set('wcvox', look === 'wc' && Math.abs(vox - WC_DEFAULTS.vox) > 1e-3 ? String(+vox.toFixed(2)) : null);
     set('roads', roadsOn ? '1' : null);
     set('noise', noiseWanted ? '1' : null);
     set('traffic', trafficWanted ? null : '0');
@@ -502,6 +506,69 @@ async function main() {
     dirty = true;
   };
 
+  // --- look: photo or watercolour (spike) ----------------------------------
+  let look: Look = config.look;
+  if (config.wcvox !== null) deferred.wc.vox.value = config.wcvox;
+  const wcBtn = document.getElementById('wc-btn') as HTMLButtonElement;
+  const wcPanel = document.getElementById('wc-panel')!;
+  const setLook = (l: Look) => {
+    look = l;
+    wcBtn.style.display = l === 'wc' ? '' : 'none';
+    if (l !== 'wc') wcPanel.style.display = 'none';
+    deferred.setLook(l, tiltOn, tier.name === 'low' ? 2 : 3);
+    cityDirty = true;   // (the watercolour washes are made with the city G-buffer)
+    dirty = true;
+    shareSoon();
+    telemetry.event('look', { look: l });
+  };
+
+  // watercolour sliders (behind the 🎨 button, shown in watercolour mode): one per effect strength
+  const WC_SLIDERS: [keyof typeof WC_DEFAULTS, string, number, number, string][] = [
+    ['vox', 'voxels', 0, 1, 'how much the voxels show through'],
+    ['abstraction', 'washes', 0, 1, 'merge the voxel colours into flat washes'],
+    ['edge', 'edges', 0, 3, 'pigment pooling at the edges of washes'],
+    ['granulation', 'grain', 0, 3, 'pigment settling in the paper grain'],
+    ['turbulence', 'blotches', 0, 3, 'uneven pigment within a wash'],
+    ['distortion', 'wobble', 0, 4, 'edges shifted along the paper relief'],
+    ['exposure', 'lightness', 1, 5, 'how light the washes are'],
+    ['lights', 'lights', 0, 2, 'after dark: lamps and windows left as paper, bleeding outwards'],
+  ];
+  const wcInputs = new Map<string, [HTMLInputElement, HTMLElement]>();
+  for (const [key, label, min, max, title] of WC_SLIDERS) {
+    const row = document.createElement('label');
+    row.title = title;
+    const input = Object.assign(document.createElement('input'), { type: 'range', min: String(min), max: String(max), step: '0.05' });
+    const out = document.createElement('span');
+    row.append(label, input, out);
+    wcPanel.append(row);
+    wcInputs.set(key, [input, out]);
+    input.addEventListener('input', () => {
+      deferred.wc[key].value = Number(input.value);
+      out.textContent = Number(input.value).toFixed(2);
+      if (key === 'vox') cityDirty = true;   // (the washes' filter size depends on it)
+      dirty = true;
+      shareSoon();
+    });
+  }
+  const syncWcInputs = () => {
+    for (const [key, [input, out]] of wcInputs) {
+      const v = deferred.wc[key as keyof typeof WC_DEFAULTS].value;
+      input.value = String(v); out.textContent = v.toFixed(2);
+    }
+  };
+  syncWcInputs();
+  const reset = Object.assign(document.createElement('button'), { textContent: 'reset' });
+  reset.addEventListener('click', () => {
+    for (const [k, v] of Object.entries(WC_DEFAULTS)) deferred.wc[k as keyof typeof WC_DEFAULTS].value = v;
+    syncWcInputs();
+    cityDirty = dirty = true;
+    shareSoon();
+  });
+  wcPanel.append(reset);
+  wcBtn.addEventListener('click', () => {
+    wcPanel.style.display = wcPanel.style.display === 'none' || !wcPanel.style.display ? 'grid' : 'none';
+  });
+
   // --- view mode: colours or semantic classes ----------------
   const legend = document.getElementById('legend')!;
   legend.innerHTML = '<b>classes</b> (LiDAR + street-level photos)<br>' + LABELS.map(([, name, h]) =>
@@ -533,7 +600,7 @@ async function main() {
   let shareReset = 0;
   shareBtn.addEventListener('click', async () => {
     const all = shareUrl(), u = new URL(all.origin + all.pathname);
-    for (const k of ['roi', 'at', 'time', 'date', 'mode', 'tilt', 'roads', 'noise', 'traffic']) {
+    for (const k of ['roi', 'at', 'time', 'date', 'mode', 'tilt', 'look', 'wcvox', 'roads', 'noise', 'traffic']) {
       const v = all.searchParams.get(k);
       if (v !== null) u.searchParams.set(k, v);
     }
@@ -575,6 +642,7 @@ async function main() {
       case 'p': if (TELEMETRY) snapshotRequested = true; break;
       case 'v': toggleWalk(); break;
       case 'm': setTilt(!tiltOn); break;
+      case 'c': if (!walk.active) setLook(look === 'wc' ? 'photo' : 'wc'); break;
       case 'r': setRoads(!roads?.visible); break;
       case 't': setTraffic(!trafficOn); break;
       case 'n': if (!walk.active) setNoise(!noiseWanted); break;
@@ -586,6 +654,7 @@ async function main() {
   setTime(Number(timeInput.value));
   updateWeather();
   setTilt(config.tilt);
+  if (look === 'wc') setLook('wc'); else wcBtn.style.display = 'none';
   noiseLegend.style.display = noiseWanted ? 'block' : 'none';   // (?noise=1: the map itself comes with the traffic)
   const resize = () => {
     dirty = true;
@@ -812,7 +881,7 @@ async function main() {
   // test hook for the benchmark harness and debugging
   (window as any).__viewer = {
     renderer, scene, cityScene, deferred, camera, controls, ready, setView, getView, home, frameHooks, gpuHooks, lod, vox, walk, inspector,
-    setTime, setTilt, toggleWalk, setTraffic, get traffic() { return traffic; }, get agents() { return agents; }, get peds() { return peds; }, get transit() { return transit; }, get city() { return city; }, get noise() { return noise; }, setNoise, setSound, agentTime,
+    setTime, setTilt, setLook, toggleWalk, setTraffic, get traffic() { return traffic; }, get agents() { return agents; }, get peds() { return peds; }, get transit() { return transit; }, get city() { return city; }, get noise() { return noise; }, setNoise, setSound, agentTime,
     whenIdle: () => lod.whenIdle(), prof,
     info: () => ({ backend, tier: tier.name, budget: lod.budgetFaces, atlasRows: lod.atlas.rows, errScale: +lod.errScale.toFixed(2), ...lod.stats, loadMs, rendered, cityRenders, shadowRenders, gpuMs,
       drawCalls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles }),

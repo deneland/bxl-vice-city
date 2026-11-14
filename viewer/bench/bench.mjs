@@ -9,6 +9,7 @@
 //                                      time scaled to an integrated laptop GPU (--gpu-factor, default 14)
 //   npm run bench -- --backend webgpu  measure the WebGPU path (default: WebGL2)
 //   npm run bench -- --profile street  also record a JS CPU profile in that scenario; prints the top functions
+//   npm run bench -- --angle gl-egl    ANGLE on OpenGL instead of Vulkan (headless Vulkan can lose the context)
 //
 // The simulation runs at a fixed date / time / weather (--time 8.5 = 08:30, a Wednesday) so runs compare.
 // Per scenario: frame interval, CPU per loop section (src/prof.ts), GPU time, long tasks (> 50 ms).
@@ -59,6 +60,7 @@ function clockSampler() {
   };
 }
 const PROFILE = opt('profile', '');
+const ANGLE = opt('angle', 'vulkan');   // ANGLE backend for WebGL (gl-egl: where headless Vulkan loses the context)
 const TIME = opt('time', '8.5');
 const BACKEND = opt('backend', 'webgl');   // webgl (Firefox/Safari path) or webgpu (Chrome on Windows/macOS)
 const EXTRA_QUERY = opt('query', '');
@@ -99,7 +101,7 @@ if (idleBefore != null && idleBefore > 10) {
 
 const browser = await chromium.launch({
   executablePath: CHROME, headless: true,
-  args: ['--ignore-gpu-blocklist', '--enable-features=Vulkan', '--use-angle=vulkan',
+  args: ['--ignore-gpu-blocklist', ...(ANGLE === 'vulkan' ? ['--enable-features=Vulkan'] : []), `--use-angle=${ANGLE}`,
     '--enable-unsafe-webgpu', '--disable-gpu-vsync', '--disable-frame-rate-limit'],
 });
 const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });

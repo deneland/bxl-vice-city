@@ -4,7 +4,7 @@
 import * as THREE from 'three/webgpu';
 import {
   cameraProjectionMatrix, exp, float, modelViewMatrix, positionGeometry, smoothstep, texture, uniform, vec2, vec3, vec4,
-  attribute,
+  attribute, fract, select,
 } from 'three/tsl';
 
 /** 0 by day, 1 at night: lamps and windows fade in around sunset */
@@ -34,6 +34,15 @@ export function lampLightAt(world: any, up: any) {
 const POOL = 14;   // m; radius of a lamp's light on the ground
 
 /** night factor from the sun altitude (degrees) */
+/** Light the city gives off after dark, from its G-buffer: lamp light on surfaces (emissive rgb) and lit
+ *  windows (emissive a: the window cell's random code; glass: how much the voxel looks like a window). */
+export function cityGlow(emi: any, glass: any) {
+  const code = emi.a;
+  const warm = select(fract(code.mul(13.7)).lessThan(0.8), vec3(1.0, 0.62, 0.3), vec3(0.55, 0.7, 1.0));
+  const win = warm.mul(select(code.lessThan(windowsLit), 1, 0)).mul(glass).mul(1.4);
+  return emi.rgb.add(win).mul(night);
+}
+
 export const nightFor = (deg: number) => { const t = Math.min(1, Math.max(0, (3 - deg) / 7)); return t * t * (3 - 2 * t); };
 
 /** share of lit windows by local hour: evening peak, few at night, some in the early morning */
