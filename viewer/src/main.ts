@@ -717,7 +717,7 @@ async function main() {
       const hhmm = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
       const date = new Date(`${day}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
       const credits = (document.getElementById('attr')?.textContent ?? '').replace(/^source on GitHub\s*·\s*/, '');
-      const blob = await composePostcard(frame, { title: street ? `${street}, ${commune}` : commune, subtitle: `${date} · ${hhmm}`, credits });
+      const blob = await composePostcard(frame, { title: street ? `${street}, ${commune}` : commune, subtitle: `${date} · ${hhmm}`, credits }, night.value);
       showPostcard(blob, `postcard-${ROI}-${day}-${hhmm.replace(':', '')}.jpg`, () => {});
       telemetry.event('postcard', {});
     } catch (e) {
