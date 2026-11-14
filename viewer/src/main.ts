@@ -702,8 +702,8 @@ async function main() {
     inspector.clear(); agentView.clear();
     try {
       if (look !== 'wc') setLook('wc');
-      // more pixels than the screen (desktop ~6 MP, phones ~3 MP: the G-buffer must fit in GPU memory)
-      const want = Math.sqrt((tier.name === 'low' ? 3e6 : 6e6) / (innerWidth * innerHeight));
+      // about 3 MP (phones 2 MP): plenty for a card, and quick to load and paint
+      const want = Math.sqrt((tier.name === 'low' ? 2e6 : 3e6) / (innerWidth * innerHeight));
       res.ratio = Math.max(before, Math.min(want, 3));
       resize();
       await nextFrame();
